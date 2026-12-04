@@ -119,6 +119,21 @@ Every step is re-runnable. Fix the cause, then re-run `./deploy/deploy.sh --yes`
 | DNS         | The upsert is idempotent; delete a stuck record in the dashboard.        |
 | Smoke test  | Wait ~60s for DNS propagation, then `curl -I https://$FRONTEND_HOST`.    |
 
+## MCP endpoint
+
+Deploy serves `POST https://$API_HOST/mcp` with no extra resources. It is
+anonymous. Agents should use `download-encrypted-blob` and decrypt locally.
+`download-decrypted-blob` holds plaintext in memory, capped at 5 MiB, and can
+be turned off after deploy:
+
+```bash
+cd worker
+printf 'off' | wrangler secret put MCP_ALLOW_SERVER_DECRYPT
+```
+
+The in-worker rate limit is per isolate only. Put a WAF or rate-limiting rule
+on `POST /mcp` if this Worker is on the open internet. See [docs/MCP.md](../docs/MCP.md).
+
 ## Secret rotation
 
 ```bash

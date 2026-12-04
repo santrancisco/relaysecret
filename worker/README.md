@@ -2,13 +2,17 @@
 
 The RelaySecret backend, rewritten for Cloudflare Workers + R2 + KV.
 
-The Worker never sees plaintext. All encryption happens in the browser with
-WebCrypto. The Worker's only jobs are:
+The browser routes never see plaintext. Encryption happens in the browser
+with WebCrypto. Those routes:
 
 1. Mint short-lived **SigV4 presigned R2 URLs** so the browser can PUT/GET
    ciphertext directly against R2's S3 endpoint.
 2. Proxy VirusTotal SHA-1 lookups so the API key stays server-side.
 3. Store and fetch encrypted clipboard blobs in KV.
+
+`POST /mcp` is an anonymous MCP server for agents. `download-decrypted-blob`
+is the one path that decrypts in memory (5 MiB cap, nothing persisted).
+See [../docs/MCP.md](../docs/MCP.md).
 
 Zero npm dependencies. Plain ES modules. `wrangler` is the only tool you need.
 
@@ -25,6 +29,8 @@ src/
     deleteObj.js            DELETE /obj
     sha1.js                 GET  /sha1/:hash
     clipboard.js            GET/POST /clipboard/:id
+    mcp.js                  POST /mcp   (anonymous MCP)
+  mcp/                      protocol helpers, decrypt, skill text
   util/
     sigv4.js                AWS SigV4 presigner (audit surface)
     hmacGate.js             optional time-bound HMAC validator
@@ -149,6 +155,20 @@ Clipboard round-trip:
 curl -X POST -H 'content-type: application/json' \
   -d '{"data":"deadbeef"}' "$BASE/clipboard/abc12345"
 curl "$BASE/clipboard/abc12345"
+```
+
+MCP initialize (no auth headers):
+```
+curl -sS "$BASE/mcp" \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  -H 'MCP-Protocol-Version: 2025-11-25' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+```
+
+Tests, from the repo root (no Cloudflare account; in-memory R2):
+```
+node --test worker/test/mcp.test.mjs
 ```
 
 ## Deploy

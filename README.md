@@ -9,10 +9,12 @@ Several reasons:
 - Other issues: third-party tracking cookies, too much backend code that may be prone to attacks.
 
 What RelaySecret aims for:
-- **Extremely simple backend** — a single Cloudflare Worker that mints presigned URLs. No application logic that touches your data.
-- **No server-side plaintext** — file upload/download goes directly between browser and R2 via presigned URLs. The Worker never sees file bytes.
+- **Extremely simple backend** — a single Cloudflare Worker that mints presigned URLs. No application logic that touches your data on the browser path.
+- **No server-side plaintext on the browser path** — file upload/download goes directly between browser and R2 via presigned URLs. The Worker does not see those bytes.
 - **Zero dependencies** — all cryptography uses the standard Web Crypto API. No npm packages, no bundler, no build step.
 - **No WebSockets, no WebRTC** — no real-time refresh. There's a button to refresh the file list in room mode.
+
+There is one deliberate exception, for AI agents. `POST /mcp` can decrypt a share **in memory** if the agent sends the URL fragment and the operator has not disabled that tool. It is capped at 5 MiB, it is not logged, and it is not the path agents should use when they can decrypt locally. See [MCP for agents](#mcp-for-agents).
 
 ## How it works
 
@@ -81,6 +83,31 @@ The encryption key is derived as: `PBKDF2-HMAC-SHA256(password + tempKey, salt, 
 The application uses **symmetric cryptography only** — no RSA, ECDH, ECDSA, or any asymmetric primitives. AES-256 and HMAC-SHA256 are considered quantum-resistant: Grover's algorithm halves the effective key space, but AES-256 retains 128-bit post-quantum security which is well beyond practical attacks.
 
 The transport layer (HTTPS) relies on Cloudflare's TLS termination. Cloudflare has been deploying hybrid post-quantum key agreement (X25519 + ML-KEM/Kyber) across their network. This is the only point where asymmetric cryptography enters the threat model, and it is outside the application's control.
+
+## MCP for agents
+
+The Worker exposes an anonymous [MCP](https://modelcontextprotocol.io) endpoint at `POST /mcp` (Streamable HTTP, no account, no API key). It is for an agent that was handed a share URL. Two tools:
+
+| Tool | What the server sees | When to use it |
+| --- | --- | --- |
+| `download-encrypted-blob` | Ciphertext only (or a 15-minute presigned GET). The URL fragment is ignored. | Always, if the machine has Node.js or Python. |
+| `download-decrypted-blob` | The fragment, the optional password, and the plaintext, in memory, for that one request. | Only with explicit user approval, or headless when `RELAYSECRET_ALLOW_SERVER_DECRYPT=yes` is set in the agent's environment. Hard cap **5 MiB** of ciphertext (5242880 bytes). |
+
+The 5 MiB cap is a code constant (`MCP_DECRYPT_MAX_CIPHERTEXT_BYTES`). An operator can lower it with `MCP_DECRYPT_MAX_BYTES` and can turn the plaintext tool off with `MCP_ALLOW_SERVER_DECRYPT=off`. Larger files, including every RSv2 object the app produces, must be decrypted locally. `deleteOnDownload` still means "delete after a successful decrypt", same as the browser. The encrypted tool does not delete; it tells the agent which `DELETE /obj` URL to call after the local auth tag verifies, and which `Origin` header production requires on that delete.
+
+Add it to an MCP client as a remote URL, with no auth headers:
+
+```json
+{
+  "mcpServers": {
+    "relaysecret": {
+      "url": "https://api.relaysecret.com/mcp"
+    }
+  }
+}
+```
+
+Local wrangler: `http://127.0.0.1:8787/mcp`. Tested local decrypt recipes (Node stdlib, Python `cryptography`, and `openssl kdf` plus Node for AES-GCM) live in [docs/mcp/SKILL.md](docs/mcp/SKILL.md). The same text is the MCP resource `relaysecret://skill`. Design, the cap, and the security trade-off are written up in [docs/MCP.md](docs/MCP.md).
 
 ## Deploy your own
 
