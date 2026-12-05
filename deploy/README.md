@@ -119,6 +119,20 @@ Every step is re-runnable. Fix the cause, then re-run `./deploy/deploy.sh --yes`
 | DNS         | The upsert is idempotent; delete a stuck record in the dashboard.        |
 | Smoke test  | Wait ~60s for DNS propagation, then `curl -I https://$FRONTEND_HOST`.    |
 
+## MCP endpoint
+
+Deploy serves `POST https://$API_HOST/mcp` with no extra resources. It is
+anonymous. `ENABLE_SERVER_DECRYPT` defaults to `no`. The Worker then advertises
+only `download-encrypted-blob`, and agents decrypt on their own machine.
+
+Set `ENABLE_SERVER_DECRYPT=yes` in `config.env` only if you accept the
+trade-off: `download-decrypted-blob` holds the URL fragment, the password, and
+the plaintext in Worker memory for that request. It does not log or store
+them. 600000 PBKDF2 iterations need a paid Workers plan (the free plan's CPU
+budget is too small). The in-worker rate limit is per isolate only, so add a
+WAF or rate-limiting rule on `POST /mcp` before turning this on. `deploy.sh`
+prints that warning when it writes the Worker var. See [docs/MCP.md](../docs/MCP.md).
+
 ## Secret rotation
 
 ```bash
