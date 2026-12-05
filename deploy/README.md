@@ -122,17 +122,16 @@ Every step is re-runnable. Fix the cause, then re-run `./deploy/deploy.sh --yes`
 ## MCP endpoint
 
 Deploy serves `POST https://$API_HOST/mcp` with no extra resources. It is
-anonymous. Agents should use `download-encrypted-blob` and decrypt locally.
-`download-decrypted-blob` holds plaintext in memory, capped at 5 MiB, and can
-be turned off after deploy:
+anonymous. `ENABLE_SERVER_DECRYPT` defaults to `no`. The Worker then advertises
+only `download-encrypted-blob`, and agents decrypt on their own machine.
 
-```bash
-cd worker
-printf 'off' | wrangler secret put MCP_ALLOW_SERVER_DECRYPT
-```
-
-The in-worker rate limit is per isolate only. Put a WAF or rate-limiting rule
-on `POST /mcp` if this Worker is on the open internet. See [docs/MCP.md](../docs/MCP.md).
+Set `ENABLE_SERVER_DECRYPT=yes` in `config.env` only if you accept the
+trade-off: `download-decrypted-blob` holds the URL fragment, the password, and
+the plaintext in Worker memory for that request. It does not log or store
+them. 600000 PBKDF2 iterations need a paid Workers plan (the free plan's CPU
+budget is too small). The in-worker rate limit is per isolate only, so add a
+WAF or rate-limiting rule on `POST /mcp` before turning this on. `deploy.sh`
+prints that warning when it writes the Worker var. See [docs/MCP.md](../docs/MCP.md).
 
 ## Secret rotation
 

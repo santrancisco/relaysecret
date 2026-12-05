@@ -63,12 +63,16 @@ export function decryptCap(env) {
   return Math.min(hard, Math.floor(n));
 }
 
-/** Server-side decrypt is on unless the operator sets this to off/false/0/no. */
+/**
+ * Server-side decrypt is off unless the operator opted in.
+ * Accepted opt-in values: on, yes, true, 1. Anything else, including
+ * unset, is off. deploy.sh writes "on" or "off" from ENABLE_SERVER_DECRYPT.
+ */
 export function serverDecryptAllowed(env) {
   const raw = env && env.MCP_ALLOW_SERVER_DECRYPT;
-  if (raw == null || raw === '') return true;
+  if (raw == null || String(raw).trim() === '') return false;
   const s = String(raw).trim().toLowerCase();
-  return !(s === 'false' || s === '0' || s === 'off' || s === 'no');
+  return s === 'on' || s === 'yes' || s === 'true' || s === '1';
 }
 
 export function intEnv(env, name, fallback, min, max) {

@@ -11,8 +11,9 @@ with WebCrypto. Those routes:
 3. Store and fetch encrypted clipboard blobs in KV.
 
 `POST /mcp` is an anonymous MCP server for agents. `download-decrypted-blob`
-is the one path that decrypts in memory (5 MiB cap, nothing persisted).
-See [../docs/MCP.md](../docs/MCP.md).
+decrypts in memory (5 MiB cap, nothing persisted) only when
+`MCP_ALLOW_SERVER_DECRYPT` is `on`. The default is off, and the tool is
+not listed. See [../docs/MCP.md](../docs/MCP.md).
 
 Zero npm dependencies. Plain ES modules. `wrangler` is the only tool you need.
 

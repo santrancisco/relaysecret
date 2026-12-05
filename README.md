@@ -86,14 +86,16 @@ The transport layer (HTTPS) relies on Cloudflare's TLS termination. Cloudflare h
 
 ## MCP for agents
 
-The Worker exposes an anonymous [MCP](https://modelcontextprotocol.io) endpoint at `POST /mcp` (Streamable HTTP, no account, no API key). It is for an agent that was handed a share URL. Two tools:
+The Worker exposes an anonymous [MCP](https://modelcontextprotocol.io) endpoint at `POST /mcp` (Streamable HTTP, no account, no API key). It is for an agent that was handed a share URL.
 
-| Tool | What the server sees | When to use it |
+Server-side decryption is **off** unless the deploy opts in with `ENABLE_SERVER_DECRYPT=yes` (see [deploy/config.example.env](deploy/config.example.env)). A default deployment lists only `download-encrypted-blob`. `initialize` instructions and the skill resource say server decrypt is not available on that deployment, and a direct call returns `DECRYPT_DISABLED`.
+
+| Tool | What the server sees | When it is offered |
 | --- | --- | --- |
-| `download-encrypted-blob` | Ciphertext only (or a 15-minute presigned GET). The URL fragment is ignored. | Always, if the machine has Node.js or Python. |
-| `download-decrypted-blob` | The fragment, the optional password, and the plaintext, in memory, for that one request. | Only with explicit user approval, or headless when `RELAYSECRET_ALLOW_SERVER_DECRYPT=yes` is set in the agent's environment. Hard cap **5 MiB** of ciphertext (5242880 bytes). |
+| `download-encrypted-blob` | Ciphertext only (or a 15-minute presigned GET). The URL fragment is ignored. | Always. This is the path agents should use. |
+| `download-decrypted-blob` | The fragment, the optional password, and the plaintext, in memory, for that one request. | Only after `ENABLE_SERVER_DECRYPT=yes`. Then only with explicit user approval, or headless when `RELAYSECRET_ALLOW_SERVER_DECRYPT=yes` is set in the agent's environment. Hard cap **5 MiB** of ciphertext (5242880 bytes). |
 
-The 5 MiB cap is a code constant (`MCP_DECRYPT_MAX_CIPHERTEXT_BYTES`). An operator can lower it with `MCP_DECRYPT_MAX_BYTES` and can turn the plaintext tool off with `MCP_ALLOW_SERVER_DECRYPT=off`. Larger files, including every RSv2 object the app produces, must be decrypted locally. `deleteOnDownload` still means "delete after a successful decrypt", same as the browser. The encrypted tool does not delete; it tells the agent which `DELETE /obj` URL to call after the local auth tag verifies, and which `Origin` header production requires on that delete.
+The 5 MiB cap is a code constant (`MCP_DECRYPT_MAX_CIPHERTEXT_BYTES`). An operator can lower it with `MCP_DECRYPT_MAX_BYTES`. Larger files, including every RSv2 object the app produces, must be decrypted locally. `deleteOnDownload` still means "delete after a successful decrypt", same as the browser. The encrypted tool does not delete; it tells the agent which `DELETE /obj` URL to call after the local auth tag verifies, and which `Origin` header production requires on that delete.
 
 Add it to an MCP client as a remote URL, with no auth headers:
 

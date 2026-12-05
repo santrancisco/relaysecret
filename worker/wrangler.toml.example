@@ -58,10 +58,12 @@ id      = "__KV_NAMESPACE_ID__"
 #                           ("devmode" disables the gate entirely)
 #   SEED                    random seed for object-key generation
 #
-# Optional /mcp controls. Set as [vars] or `wrangler secret put`. The decrypt
-# cap cannot be raised above the code constant (5 MiB). See docs/MCP.md.
+# Optional /mcp controls. deploy.sh sets MCP_ALLOW_SERVER_DECRYPT from
+# ENABLE_SERVER_DECRYPT (default no -> "off") via `wrangler secret put`.
+# Unset is also off. "on", "yes", "true", or "1" lists download-decrypted-blob.
+# The decrypt cap cannot be raised above the code constant (5 MiB). See docs/MCP.md.
 #
-#   MCP_ALLOW_SERVER_DECRYPT   "off" disables download-decrypted-blob
+#   MCP_ALLOW_SERVER_DECRYPT   "off" (default) or "on"
 #   MCP_DECRYPT_MAX_BYTES      lowers the 5 MiB server-decrypt ceiling
 #   MCP_ALLOWED_ORIGINS        extra browser Origins, or "*"
 # ---------------------------------------------------------------------------

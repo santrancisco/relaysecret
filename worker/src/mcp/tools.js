@@ -37,9 +37,9 @@ const KDF_NOTE =
   'tempKey is the URL fragment as a string, not hex-decoded. AES-256-GCM, 12-byte nonce, 16-byte tag appended to the ciphertext. ' +
   'Recipes: MCP resource relaysecret://skill.';
 
-export function toolDefinitions() {
+export function toolDefinitions(env) {
   const cap = MCP_DECRYPT_MAX_CIPHERTEXT_BYTES;
-  return [
+  const tools = [
     {
       name: 'download-encrypted-blob',
       title: 'Download encrypted blob',
@@ -97,7 +97,7 @@ export function toolDefinitions() {
         'Hard cap: ' + cap + ' bytes of ciphertext (' + (cap / (1024 * 1024)) + ' MiB). ' +
         'Larger objects fail with code TOO_LARGE and are not deleted — use download-encrypted-blob and decrypt locally. ' +
         'deleteOnDownload matches the browser: the object is deleted only after decryption succeeds. A wrong password leaves it in place. ' +
-        'Operators may disable this tool with MCP_ALLOW_SERVER_DECRYPT=off. ' +
+        'This tool is listed only when the operator opted in (ENABLE_SERVER_DECRYPT=yes). ' +
         // url / password / tempKey are intentionally NOT annotated with x-mcp-header.
         // Those headers are mirrored by proxies and end up in access logs.
         'Never place the fragment or the password in an HTTP header.',
@@ -140,6 +140,8 @@ export function toolDefinitions() {
       },
     },
   ];
+  if (!serverDecryptAllowed(env)) return [tools[0]];
+  return tools;
 }
 
 export class ToolFailure extends Error {
@@ -262,6 +264,12 @@ export async function callTool(name, args, env, request, ip) {
     return toolText(await encryptedBlob(args, env, request));
   }
   if (name === 'download-decrypted-blob') {
+    if (!serverDecryptAllowed(env)) {
+      throw new ToolFailure(
+        'server-side decryption is not available on this deployment. The operator did not opt in. Use download-encrypted-blob and decrypt locally. Do not send the URL fragment.',
+        'DECRYPT_DISABLED'
+      );
+    }
     const limit = intEnv(env, 'MCP_DECRYPT_RATE_PER_MIN', MCP_DECRYPT_RATE_PER_MIN, 1, 1000);
     const gate = takeToken('dec:' + ip, limit);
     if (!gate.ok) {
@@ -369,12 +377,6 @@ async function encryptedBlob(args, env, request) {
 }
 
 async function decryptedBlob(args, env, request) {
-  if (!serverDecryptAllowed(env)) {
-    throw new ToolFailure(
-      'server-side decryption is disabled on this deployment (MCP_ALLOW_SERVER_DECRYPT=off). Use download-encrypted-blob and decrypt locally.',
-      'DECRYPT_DISABLED'
-    );
-  }
   const parsed = parseShareInput(args, { keepFragment: true });
   assertLengths(parsed, { requireKey: true });
   if (!parsed.tempKey) {

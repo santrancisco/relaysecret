@@ -8,7 +8,7 @@ The server's `initialize` instructions point here. Clients can also read this do
 
 1. Prefer `download-encrypted-blob`. Decrypt on the machine you are running on. The fragment and the password stay local.
 2. Do not pass `tempKey`, `password`, or the `#fragment` to `download-encrypted-blob`. The tool rejects `tempKey` and `password`. If a fragment is still on the URL, the server discards it and sets `fragmentDiscarded: true` — that means the key was sent and then thrown away. Strip it yourself before the call.
-3. `download-decrypted-blob` sends the fragment and the password to the RelaySecret server. The Worker decrypts in memory and returns plaintext. It does not log or store them. The operator of that server, and the platform it runs on, can still see the request.
+3. `download-decrypted-blob` is not on a default deployment. The operator has to opt in (`ENABLE_SERVER_DECRYPT=yes`). If the tool is absent from `tools/list`, server-side decryption is not available on this deployment. Decrypt locally. Do not send the fragment. When the tool is listed, calling it sends the fragment and the password to the server, which sees the plaintext in memory.
 4. Never log the fragment, the password, or the plaintext. Never put them in an HTTP header.
 5. Plain `openssl enc` cannot decrypt these blobs. It does not implement AES-GCM in a way that accepts this layout. Use one of the recipes below.
 
@@ -18,8 +18,9 @@ Try a local decryptor first, in this order:
 
 1. `node` is on `PATH` — use the Node recipe. It needs only the Node standard library.
 2. Else `python3 -c "import cryptography"` succeeds — use the Python recipe.
-3. Else, if you are not headless, ask the user before doing anything else. See "Fallback" below.
-4. Else, if you are headless, follow the headless policy below. Do not guess.
+3. Else if `download-decrypted-blob` is not in `tools/list`, stop. Server-side decryption is not available on this deployment. Tell the user a machine with Node or Python is required. Do not send the fragment.
+4. Else, if you are not headless, ask the user before doing anything else. See "Fallback" below.
+5. Else, if you are headless, follow the headless policy below. Do not guess.
 
 `download-encrypted-blob` returns JSON text:
 
@@ -388,7 +389,9 @@ curl -X DELETE ${ORIGIN:+-H "Origin: $ORIGIN"} "$URL"
 
 ## Fallback — download-decrypted-blob
 
-Use this only when Recipe A and Recipe B are both unavailable (no working `node`, and no `python3` with `cryptography`).
+Most deployments do not offer this tool. If it is absent from `tools/list`, server-side decryption is not available on this deployment. Do not call it. A call anyway returns `DECRYPT_DISABLED` and does not decrypt. Use the local recipes, or tell the user those tools are missing.
+
+Use the tool only when it is listed, and only when Recipe A and Recipe B are both unavailable (no working `node`, and no `python3` with `cryptography`).
 
 The tool accepts ciphertext up to **5242880 bytes (5 MiB)**. Above that it returns `code: TOO_LARGE` and does not delete the object. Tell the user the file is too large to decrypt on the server and that a machine with Node or Python is required. Do not keep retrying.
 
@@ -407,7 +410,7 @@ If nobody can be asked (batch job, no input channel):
 - Call `download-decrypted-blob` only when the operator set `RELAYSECRET_ALLOW_SERVER_DECRYPT=yes` in **your** environment (the agent's environment, not the Worker's).
 - If that variable is unset or any other value, do not call the tool. Report that local decryption and human approval were both unavailable.
 
-This variable is not checked by the server. It is a rule for you. The server has a separate switch, `MCP_ALLOW_SERVER_DECRYPT=off`, which disables the tool entirely. If the tool returns `DECRYPT_DISABLED`, stop and use a local decryptor.
+This variable is not checked by the server. It is a rule for you, and it only matters when the tool is listed. The Worker switch is `MCP_ALLOW_SERVER_DECRYPT`, set from `ENABLE_SERVER_DECRYPT` at deploy time. The default is off, and then the tool is not listed. If a call returns `DECRYPT_DISABLED`, stop and use a local decryptor.
 
 ## What not to do
 

@@ -5,9 +5,10 @@
 // every request end-to-end in one sitting.
 //
 // Presign, tunnel, clipboard, and VirusTotal routes never see plaintext.
-// POST /mcp `download-decrypted-blob` is the one exception: it decrypts a
-// size-capped blob in memory for agents that cannot decrypt locally, and
-// it does not log or persist the key, the password, or the plaintext.
+// POST /mcp `download-decrypted-blob` is the one exception, and only when
+// the operator opted in (MCP_ALLOW_SERVER_DECRYPT=on). It decrypts a
+// size-capped blob in memory and does not log or persist the key, the
+// password, or the plaintext. The default is off: the tool is not listed.
 
 import { handlePreflight, refererGate } from './util/cors.js';
 import { errorResponse } from './util/json.js';

@@ -10,8 +10,7 @@
 // The decryption key is never written to a header. Tool schemas do not use
 // x-mcp-header for url, password, or tempKey.
 
-import { SKILL_MD } from '../mcp/skill.js';
-import { serverInstructions } from '../mcp/instructions.js';
+import { serverInstructions, skillDocument } from '../mcp/instructions.js';
 import {
   MCP_LATEST_PROTOCOL,
   MCP_MAX_BODY_BYTES,
@@ -227,7 +226,7 @@ async function dispatch(msg, version, env, request, ip) {
         resources: { listChanged: false },
       },
       serverInfo: { name: 'relaysecret', version: '1', title: 'RelaySecret' },
-      instructions: serverInstructions(),
+      instructions: serverInstructions(env),
     }, { 'MCP-Protocol-Version': spoken });
   }
 
@@ -236,7 +235,7 @@ async function dispatch(msg, version, env, request, ip) {
   }
 
   if (method === 'tools/list') {
-    return rpcOk(id, { resultType: 'complete', tools: toolDefinitions() });
+    return rpcOk(id, { resultType: 'complete', tools: toolDefinitions(env) });
   }
 
   if (method === 'tools/call') {
@@ -280,7 +279,7 @@ async function dispatch(msg, version, env, request, ip) {
         {
           uri: SKILL_URI,
           mimeType: 'text/markdown',
-          text: SKILL_MD,
+          text: skillDocument(env),
         },
       ],
     });

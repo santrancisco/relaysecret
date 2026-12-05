@@ -52,9 +52,11 @@ The Worker does not delete on this path. It cannot tell whether the agent's loca
 
 Object keys are already unguessable, and `GET /presign/get` is already unauthenticated. This tool does not widen who can fetch ciphertext. It widens convenience: parsed headers, an inline copy under the cap, and a delete URL.
 
-### `download-decrypted-blob` (fallback)
+### `download-decrypted-blob` (fallback, opt-in)
 
-Input is the full share URL including `#fragment`, and the optional password. The Worker reads the ciphertext from the R2 binding, runs the same PBKDF2 + AES-GCM as `frontend/assets/crypto.js`, and returns `plaintextBase64`, filename, and mime.
+Off by default. `deploy/config.example.env` sets `ENABLE_SERVER_DECRYPT=no`, and `deploy.sh` writes `MCP_ALLOW_SERVER_DECRYPT=off`. The tool is then omitted from `tools/list`. `initialize` instructions and the skill resource say server-side decryption is not available on this deployment. A call still returns `DECRYPT_DISABLED` and does not read the object.
+
+Set `ENABLE_SERVER_DECRYPT=yes` to list the tool. Input is the full share URL including `#fragment`, and the optional password. The Worker reads the ciphertext from the R2 binding, runs the same PBKDF2 + AES-GCM as `frontend/assets/crypto.js`, and returns `plaintextBase64`, filename, and mime.
 
 The fragment, the password, and the plaintext exist only in that request's memory. They are not written to R2, KV, or logs. The response is `Cache-Control: no-store`. The tool schemas do not mark those fields as `x-mcp-header`, because MCP clients would copy them into HTTP headers and proxies would log them.
 
@@ -91,13 +93,7 @@ Passphrase is `trim(password) + trim(tempKey)` as UTF-8, with no separator. The 
 
 Each isolate keeps a one-minute counter: 8 server decrypts, 60 encrypted downloads, 120 other MCP calls, per `CF-Connecting-IP`. A second counter allows 4 decrypts in flight on that isolate. `MCP_DECRYPT_RATE_PER_MIN`, `MCP_ENCRYPTED_RATE_PER_MIN`, and `MCP_DECRYPT_INFLIGHT` override those. This is not a global limit. Cloudflare runs many isolates, and the counter resets when an isolate dies.
 
-600000 iterations of PBKDF2 is the expensive part, and it does not depend on file size. An open `/mcp` is a CPU sink if someone scripts it. On the Workers free plan the CPU budget is far below one derivation, so the decrypt tool will fail there even for a tiny file. Paid Workers (and `wrangler dev`) can finish it. Put a WAF or rate-limiting rule on `POST /mcp` in production. Turning decrypt off is:
-
-```bash
-printf 'off' | wrangler secret put MCP_ALLOW_SERVER_DECRYPT
-```
-
-The encrypted tool keeps working.
+600000 iterations of PBKDF2 is the expensive part, and it does not depend on file size. An open decrypt tool is a CPU sink if someone scripts it. On the Workers free plan the CPU budget is far below one derivation, so the decrypt tool will fail there even for a tiny file. Paid Workers (and `wrangler dev`) can finish it. That is why the tool is opt-in, and why a deployment that turns it on should put a WAF or rate-limiting rule on `POST /mcp`. The encrypted tool does not do PBKDF2 and stays available either way.
 
 There is no rate-limit binding in this project. Adding one would be a new Cloudflare product binding, not a use of R2 or KV. KV is the wrong shape for a counter (one write per second per key, eventual consistency).
 
@@ -113,6 +109,6 @@ There is no rate-limit binding in this project. Adding one would be a new Cloudf
 node --test worker/test/mcp.test.mjs
 ```
 
-The test encrypts with `frontend/assets/crypto.js`, stores the blob in an in-memory R2, calls both tools through the Worker's `fetch`, and checks the Node, Python, and openssl recipes against that blob. It also checks the cap, the delete-on-download rule (no delete on a bad password, no delete from the encrypted tool, delete after a good server decrypt), the Origin header on that delete, the referer-gate exemption, and that a fragment sent to the encrypted tool is not echoed.
+The test encrypts with `frontend/assets/crypto.js`, stores the blob in an in-memory R2, calls both tools through the Worker's `fetch`, and checks the Node, Python, and openssl recipes against that blob. It covers decrypt both off (the default: tool hidden, `DECRYPT_DISABLED`, instructions and skill say it is not available) and on. It also checks the cap, the delete-on-download rule (no delete on a bad password, no delete from the encrypted tool, delete after a good server decrypt), the Origin header on that delete, the referer-gate exemption, and that a fragment sent to the encrypted tool is not echoed.
 
 `worker/src/mcp/skill.js` is a byte copy of [mcp/SKILL.md](mcp/SKILL.md) so the Worker can serve the skill without a bundler text import. The test fails if the two differ. After editing the markdown, rewrite the JS export with `JSON.stringify` of the file.

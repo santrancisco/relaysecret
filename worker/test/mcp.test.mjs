@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 import worker from '../src/index.js';
 import { SKILL_MD } from '../src/mcp/skill.js';
-import { MCP_DECRYPT_MAX_CIPHERTEXT_BYTES, PBKDF2_ITERATIONS } from '../src/mcp/constants.js';
+import { skillDocument } from '../src/mcp/instructions.js';
+import { MCP_DECRYPT_MAX_CIPHERTEXT_BYTES, PBKDF2_ITERATIONS, serverDecryptAllowed } from '../src/mcp/constants.js';
 import { b64urlEncode } from '../src/util/keys.js';
 import { encryptBlob, createChunkedEncryptContext } from '../../frontend/assets/crypto.js';
 
@@ -163,7 +164,8 @@ async function encryptV2(password, tempKey, plaintext) {
 
 describe('anonymous MCP', { concurrency: 1 }, () => {
   const bucket = mockBucket();
-  const env = makeEnv(bucket);
+  const env = makeEnv(bucket); // decrypt off, the deploy default
+  const on = makeEnv(bucket, { MCP_ALLOW_SERVER_DECRYPT: 'on' });
   const samples = {};
 
   before(async () => {
@@ -211,16 +213,15 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.equal(init.json.result.serverInfo.name, 'relaysecret');
     assert.match(init.json.result.instructions, /download-encrypted-blob/);
     assert.match(init.json.result.instructions, /relaysecret:\/\/skill/);
-    assert.match(init.json.result.instructions, /5242880/);
+    assert.match(init.json.result.instructions, /not available on this deployment/);
 
     const tools = await postMcp(env, 'tools/list', {}, { ip: 'init' });
     const names = tools.json.result.tools.map((t) => t.name);
-    assert.deepEqual(names, ['download-encrypted-blob', 'download-decrypted-blob']);
-    assert.match(tools.json.result.tools[1].description, /server/);
-    assert.equal(tools.json.result.tools[1].annotations.destructiveHint, true);
+    assert.deepEqual(names, ['download-encrypted-blob']);
 
     const skill = await postMcp(env, 'resources/read', { uri: 'relaysecret://skill' }, { ip: 'init' });
-    assert.equal(skill.json.result.contents[0].text, SKILL_MD);
+    assert.equal(skill.json.result.contents[0].text, skillDocument(env));
+    assert.match(skill.json.result.contents[0].text, /not available on this deployment/);
     assert.equal(SKILL_MD, readFileSync(SKILL_PATH, 'utf8'));
     assert.equal(MCP_DECRYPT_MAX_CIPHERTEXT_BYTES, 5 * 1024 * 1024);
     assert.equal(PBKDF2_ITERATIONS, 600_000);
@@ -228,6 +229,32 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.ok(SKILL_MD.includes(readFileSync(PY_RECIPE, 'utf8').trim()));
     assert.match(SKILL_MD, /iter:600000/);
     assert.match(SKILL_MD, /RELAYSECRET_ALLOW_SERVER_DECRYPT=yes/);
+    assert.match(SKILL_MD, /not available on this deployment/);
+    assert.equal(serverDecryptAllowed({}), false);
+    assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: '' }), false);
+    assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: 'no' }), false);
+    assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: 'off' }), false);
+    assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: 'on' }), true);
+    assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: 'yes' }), true);
+  });
+
+  it('lists the decrypt tool only after an explicit opt-in', async () => {
+    const init = await postMcp(on, 'initialize', {
+      protocolVersion: '2025-11-25',
+      capabilities: {},
+      clientInfo: { name: 'test', version: '0' },
+    }, { ip: 'init-on' });
+    assert.match(init.json.result.instructions, /opted in/);
+    assert.match(init.json.result.instructions, /5242880/);
+
+    const tools = await postMcp(on, 'tools/list', {}, { ip: 'init-on' });
+    const names = tools.json.result.tools.map((t) => t.name);
+    assert.deepEqual(names, ['download-encrypted-blob', 'download-decrypted-blob']);
+    assert.equal(tools.json.result.tools[1].annotations.destructiveHint, true);
+
+    const skill = await postMcp(on, 'resources/read', { uri: 'relaysecret://skill' }, { ip: 'init-on' });
+    assert.equal(skill.json.result.contents[0].text, skillDocument(on));
+    assert.match(skill.json.result.contents[0].text, /opted in to server-side decryption/);
   });
 
   it('accepts a notification and rejects GET', async () => {
@@ -291,7 +318,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
 
     const ok = await postMcp(env, 'tools/list', {}, { protocol: '2026-07-28', ip: 'modern-ok' });
     assert.equal(ok.status, 200);
-    assert.equal(ok.json.result.tools.length, 2);
+    assert.equal(ok.json.result.tools.length, 1);
 
     const call = await postMcp(env, 'tools/call', {
       name: 'download-encrypted-blob',
@@ -352,7 +379,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     const share = 'https://www.relaysecret.com/?obj=' + KEY + '&region=eu#' + TEMP;
     // region in the URL is eu, but the object lives in the shared mock bucket,
     // and resolveRegion('eu') uses R2_EU which is that same bucket.
-    const dec = await postMcp(env, 'tools/call', {
+    const dec = await postMcp(on, 'tools/call', {
       name: 'download-decrypted-blob',
       arguments: { url: share, password: '  ' + PASS + '  ' },
     }, { ip: 'dec-pass' });
@@ -392,7 +419,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
 
   it('round-trips an empty password and an RSv2 blob', async () => {
     const url = 'https://files.example/' + KEY_OPEN + '#' + TEMP;
-    const dec = await postMcp(env, 'tools/call', {
+    const dec = await postMcp(on, 'tools/call', {
       name: 'download-decrypted-blob',
       arguments: { url },
     }, { ip: 'dec-empty' });
@@ -413,7 +440,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
       deleteondownload: 'false',
     });
     const v2key = '10day/' + '22'.repeat(32);
-    const dec2 = await postMcp(env, 'tools/call', {
+    const dec2 = await postMcp(on, 'tools/call', {
       name: 'download-decrypted-blob',
       arguments: { key: v2key, region: 'apac', tempKey: TEMP, password: PASS },
     }, { ip: 'dec-v2' });
@@ -438,7 +465,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
   });
 
   it('deletes delete-on-download objects only after a successful decrypt', async () => {
-    const wrong = await postMcp(env, 'tools/call', {
+    const wrong = await postMcp(on, 'tools/call', {
       name: 'download-decrypted-blob',
       arguments: {
         url: 'https://www.relaysecret.com/?obj=' + encodeURIComponent(KEY_DOD) + '&region=us#' + TEMP,
@@ -459,7 +486,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.match(meta.afterSuccessfulLocalDecrypt.url, /\/obj\?/);
     assert.match(meta.afterSuccessfulLocalDecrypt.method, /DELETE/);
 
-    const right = await postMcp(env, 'tools/call', {
+    const right = await postMcp(on, 'tools/call', {
       name: 'download-decrypted-blob',
       arguments: { key: KEY_DOD, region: 'us', tempKey: TEMP, password: PASS },
     }, { ip: 'dod-right' });
@@ -472,7 +499,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
   });
 
   it('refuses server decrypt above the cap and still returns a presigned URL', async () => {
-    const tiny = makeEnv(bucket, { MCP_DECRYPT_MAX_BYTES: '100' });
+    const tiny = makeEnv(bucket, { MCP_DECRYPT_MAX_BYTES: '100', MCP_ALLOW_SERVER_DECRYPT: 'on' });
     const dec = await postMcp(tiny, 'tools/call', {
       name: 'download-decrypted-blob',
       arguments: { key: KEY_BIG, tempKey: TEMP },
@@ -526,18 +553,25 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.equal(bucket.store.has(key), false);
   });
 
-  it('can turn server decrypt off', async () => {
-    const off = makeEnv(bucket, { MCP_ALLOW_SERVER_DECRYPT: 'off' });
-    const dec = await postMcp(off, 'tools/call', {
-      name: 'download-decrypted-blob',
-      arguments: { key: KEY, tempKey: TEMP, password: PASS },
-    }, { ip: 'off' });
-    assert.equal(toolPayload(dec).code, 'DECRYPT_DISABLED');
+  it('hides server decrypt when unset and when explicitly off', async () => {
+    for (const [label, target] of [['unset', env], ['off', makeEnv(bucket, { MCP_ALLOW_SERVER_DECRYPT: 'off' })]]) {
+      const listed = await postMcp(target, 'tools/list', {}, { ip: 'off-list-' + label });
+      assert.deepEqual(listed.json.result.tools.map((t) => t.name), ['download-encrypted-blob']);
+      const dec = await postMcp(target, 'tools/call', {
+        name: 'download-decrypted-blob',
+        arguments: { key: KEY, tempKey: TEMP, password: PASS },
+      }, { ip: 'off-call-' + label });
+      const body = toolPayload(dec);
+      assert.equal(body.code, 'DECRYPT_DISABLED');
+      assert.match(body.error, /not available on this deployment/);
+      assert.equal(JSON.stringify(dec.json).includes(TEMP), false);
+      assert.equal(JSON.stringify(dec.json).includes(PASS), false);
+    }
     assert.equal(bucket.store.has(KEY), true);
   });
 
   it('rate limits server decrypt', async () => {
-    const limited = makeEnv(bucket, { MCP_DECRYPT_RATE_PER_MIN: '1' });
+    const limited = makeEnv(bucket, { MCP_DECRYPT_RATE_PER_MIN: '1', MCP_ALLOW_SERVER_DECRYPT: 'yes' });
     const first = await postMcp(limited, 'tools/call', {
       name: 'download-decrypted-blob',
       arguments: { key: KEY_OPEN, tempKey: TEMP },
