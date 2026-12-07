@@ -160,6 +160,7 @@ set -a; source "$CONFIG_FILE"; set +a
 # defaults
 : "${VT_API_KEY:=none}"
 : "${HMAC_SECRET:=none}"
+: "${ENABLE_SERVER_DECRYPT:=no}"
 : "${PAGES_PROJECT:=relaysecret}"
 : "${WORKER_NAME:=relaysecret}"
 : "${R2_BUCKET_US:=relaysecret-us}"
@@ -187,6 +188,16 @@ if [[ -z "${SEED}" ]]; then
   SEED="$(openssl rand -hex 32)"
   info "generated SEED (length=${#SEED})"
 fi
+
+# MCP server decrypt is opt-in. Map the config flag onto the Worker env var
+# the code actually reads. Unknown values fail here, before any API calls.
+_enable_raw="$(printf '%s' "${ENABLE_SERVER_DECRYPT}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+case "${_enable_raw}" in
+  yes|true|on|1) MCP_ALLOW_SERVER_DECRYPT=on ;;
+  no|false|off|0) MCP_ALLOW_SERVER_DECRYPT=off ;;
+  *) die "ENABLE_SERVER_DECRYPT must be yes or no (got '${ENABLE_SERVER_DECRYPT}')" ;;
+esac
+info "ENABLE_SERVER_DECRYPT=${ENABLE_SERVER_DECRYPT} -> MCP_ALLOW_SERVER_DECRYPT=${MCP_ALLOW_SERVER_DECRYPT}"
 
 # verify token
 info "verifying CLOUDFLARE_API_TOKEN..."
@@ -376,6 +387,13 @@ EOF
   worker_put_secret "$WORKER_DIR" HMAC_SECRET          "$HMAC_SECRET"
   worker_put_secret "$WORKER_DIR" FRONTEND_ORIGIN      "$FRONTEND_ORIGIN"
   worker_put_secret "$WORKER_DIR" SEED                 "$SEED"
+  if [[ "${MCP_ALLOW_SERVER_DECRYPT}" == "on" ]]; then
+    warn "ENABLE_SERVER_DECRYPT=yes: download-decrypted-blob will see the URL fragment, the password, and the plaintext in Worker memory."
+    warn "600000 PBKDF2 iterations need a paid Workers plan. Add a WAF or rate-limiting rule on POST /mcp."
+  else
+    info "server-side decrypt is off. Only download-encrypted-blob is advertised."
+  fi
+  worker_put_secret "$WORKER_DIR" MCP_ALLOW_SERVER_DECRYPT "$MCP_ALLOW_SERVER_DECRYPT"
 
   banner "Worker: custom domain ${API_HOST}"
   worker_bind_domain "$API_HOST" "$WORKER_NAME" "$CLOUDFLARE_ZONE_ID"

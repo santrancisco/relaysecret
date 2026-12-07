@@ -2,10 +2,13 @@
 
 All endpoints live on the Worker (deployed at e.g. `https://api.relaysecret.com`). Pages frontend is served from `https://www.relaysecret.com`.
 
-The Worker **never sees plaintext**. All encryption and decryption is done in the browser with WebCrypto. The Worker's only jobs are:
-1. Mint short-lived **SigV4 presigned R2 URLs** so the client can PUT/GET/DELETE encrypted blobs directly against R2's S3-compatible endpoint.
+On the browser routes the Worker **never sees plaintext**. Encryption and decryption are done in the browser with WebCrypto. Those routes:
+1. Mint short-lived **SigV4 presigned R2 URLs** so the client can PUT/GET encrypted blobs directly against R2's S3-compatible endpoint.
 2. Proxy VirusTotal SHA-1 lookups (so the API key stays server-side).
 3. Store and fetch encrypted clipboard blobs in KV.
+4. Delete an object when the browser asks.
+
+`POST /mcp` can decrypt one size-capped object in memory, but only when the operator opted in (`MCP_ALLOW_SERVER_DECRYPT=on`, set from `ENABLE_SERVER_DECRYPT=yes` at deploy). The default is off: the tool is not listed. Details: [MCP.md](MCP.md).
 
 ## R2 key layout (unchanged from the AWS version)
 
@@ -98,8 +101,32 @@ Stores ciphertext in KV under the given clipboard id with a TTL of 1 day.
 ### `GET /clipboard/:id`
 Returns `{"data": "<hex>"}` or 404.
 
+### `POST /mcp`
+Anonymous Streamable HTTP MCP endpoint. No account, no `Authorization` header, and it is **not** subject to the browser referer gate (agents do not send the Pages origin). `GET` and `DELETE` return 405. A notification (no `id`) returns 202 with an empty body. A request returns one JSON-RPC object (`Content-Type: application/json`).
+
+Supported protocol versions: `2025-03-26`, `2025-06-18`, `2025-11-25`, `2026-07-28`. Clients speaking `2026-07-28` must send `MCP-Protocol-Version`, `Mcp-Method`, and (on `tools/call` and `resources/read`) `Mcp-Name`, and those headers must match the body. There is no session id.
+
+Send `Accept: application/json, text/event-stream`. The server answers with JSON, not an SSE stream.
+
+Tools:
+
+- `download-encrypted-blob` — `{ url? , key? , region? }`. Returns JSON text: format, salt, IV or base IV, filename, mime, size, `deleteOnDownload`, a 15-minute `presignedGetUrl`, and `ciphertextBase64` of the full blob when the object is at or under the 5 MiB cap. The URL fragment, `tempKey`, and `password` are not accepted. If `deleteOnDownload` is true the result includes `afterSuccessfulLocalDecrypt.url` (`DELETE /obj?...`) and `headers` (the site `Origin` production requires on that route) for the agent to call **after** local decryption succeeds.
+- `download-decrypted-blob` — listed only when `MCP_ALLOW_SERVER_DECRYPT` is `on`/`yes`/`true`/`1`. Otherwise it is omitted from `tools/list`, and a call returns tool error `DECRYPT_DISABLED` without reading the object. When enabled: `{ url, key?, region?, password?, tempKey? }`. The fragment (or `tempKey`) is required. Returns `{ filename, mime, size, plaintextBase64, deleteOnDownload, deleted }`. Refuses ciphertext larger than 5242880 bytes with tool error `TOO_LARGE` (the object is left in place). Wrong key returns `DECRYPT_FAILED` and does not delete. `deleteOnDownload` objects are deleted only after decryption succeeds.
+
+Resource `relaysecret://skill` is the agent skill ([mcp/SKILL.md](mcp/SKILL.md)) with a one-line banner that says whether this deployment opted in. `initialize.instructions` says the same thing. When decrypt is off, both tell the agent to use the local path.
+
+Operator switches (Worker env):
+
+| Variable | Effect |
+| --- | --- |
+| `MCP_ALLOW_SERVER_DECRYPT` | Unset or anything other than `on`/`yes`/`true`/`1` hides `download-decrypted-blob`. `deploy.sh` sets `on` or `off` from `ENABLE_SERVER_DECRYPT` (default `no`). |
+| `MCP_DECRYPT_MAX_BYTES` | Lowers the 5 MiB ceiling. Values above 5242880 are clamped. |
+| `MCP_ALLOWED_ORIGINS` | Extra browser `Origin` values allowed to call `/mcp`, or `*` . Requests with no `Origin` are always allowed. Ignored when `FRONTEND_ORIGIN=devmode`. |
+
+`/mcp` is unauthenticated. Possession of the object key is the same capability as `GET /presign/get` today. Server-side plaintext exists only after opt-in, and only under the cap.
+
 ### `OPTIONS /*`
-CORS preflight. `Access-Control-Allow-Origin` is pinned to the configured frontend origin (e.g. `https://www.relaysecret.com`) in prod, `*` in dev.
+CORS preflight. `Access-Control-Allow-Origin` is pinned to the configured frontend origin (e.g. `https://www.relaysecret.com`) in prod, `*` in dev. `OPTIONS /mcp` is handled by the MCP route and allows `*`.
 
 ## Error shape
 
