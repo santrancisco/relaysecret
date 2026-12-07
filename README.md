@@ -86,13 +86,14 @@ The transport layer (HTTPS) relies on Cloudflare's TLS termination. Cloudflare h
 
 ## MCP for agents
 
-The Worker exposes an anonymous [MCP](https://modelcontextprotocol.io) endpoint at `POST /mcp` (Streamable HTTP, no account, no API key). It is for an agent that was handed a share URL.
+The Worker exposes an anonymous [MCP](https://modelcontextprotocol.io) endpoint at `POST /mcp` (Streamable HTTP, no account, no API key). It is for an agent that was handed a share URL, or that needs to send a file. Encryption and decryption both happen on the agent's machine, with Node, Python, or just bash and OpenSSL 3.
 
-Server-side decryption is **off** unless the deploy opts in with `ENABLE_SERVER_DECRYPT=yes` (see [deploy/config.example.env](deploy/config.example.env)). A default deployment lists only `download-encrypted-blob`. `initialize` instructions and the skill resource say server decrypt is not available on that deployment, and a direct call returns `DECRYPT_DISABLED`.
+Server-side decryption is **off** unless the deploy opts in with `ENABLE_SERVER_DECRYPT=yes` (see [deploy/config.example.env](deploy/config.example.env)). A default deployment lists `download-encrypted-blob` and `create-upload-url`. `initialize` instructions and the skill resource say server decrypt is not available on that deployment, and a direct call returns `DECRYPT_DISABLED`.
 
 | Tool | What the server sees | When it is offered |
 | --- | --- | --- |
 | `download-encrypted-blob` | Ciphertext only (or a 15-minute presigned GET). The URL fragment is ignored. | Always. This is the path agents should use. |
+| `create-upload-url` | A filename and options. It returns a 15-minute presigned PUT and a share URL with a `{tempKey}` placeholder. The agent encrypts locally and uploads only ciphertext. The temp key, password, and plaintext are refused. | By default. `ENABLE_MCP_UPLOAD=no` hides it. It honours the same HMAC upload gate as the browser (`uploadExp`). |
 | `download-decrypted-blob` | The fragment, the optional password, and the plaintext, in memory, for that one request. | Only after `ENABLE_SERVER_DECRYPT=yes`. Then only with explicit user approval, or headless when `RELAYSECRET_ALLOW_SERVER_DECRYPT=yes` is set in the agent's environment. Hard cap **5 MiB** of ciphertext (5242880 bytes). |
 
 The 5 MiB cap is a code constant (`MCP_DECRYPT_MAX_CIPHERTEXT_BYTES`). An operator can lower it with `MCP_DECRYPT_MAX_BYTES`. Larger files, including every RSv2 object the app produces, must be decrypted locally. `deleteOnDownload` still means "delete after a successful decrypt", same as the browser. The encrypted tool does not delete; it tells the agent which `DELETE /obj` URL to call after the local auth tag verifies, and which `Origin` header production requires on that delete.
@@ -109,7 +110,7 @@ Add it to an MCP client as a remote URL, with no auth headers:
 }
 ```
 
-Local wrangler: `http://127.0.0.1:8787/mcp`. Tested local decrypt recipes (Node stdlib, Python `cryptography`, and `openssl kdf` plus Node for AES-GCM) live in [docs/mcp/SKILL.md](docs/mcp/SKILL.md). The same text is the MCP resource `relaysecret://skill`. Design, the cap, and the security trade-off are written up in [docs/MCP.md](docs/MCP.md).
+Local wrangler: `http://127.0.0.1:8787/mcp`. Tested local recipes (Node stdlib, Python `cryptography`, and [`relaysecret.sh`](docs/mcp/relaysecret.sh), which encrypts and decrypts with only bash and OpenSSL 3) live in [docs/mcp/SKILL.md](docs/mcp/SKILL.md). The same text is the MCP resource `relaysecret://skill`. Design, the cap, and the security trade-off are written up in [docs/MCP.md](docs/MCP.md).
 
 ## Deploy your own
 

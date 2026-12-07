@@ -3,12 +3,12 @@
 // (docs/mcp/SKILL.md). This string is the policy the model must follow
 // even if it never reads that resource.
 
-import { MCP_DECRYPT_MAX_CIPHERTEXT_BYTES, PBKDF2_ITERATIONS, serverDecryptAllowed } from './constants.js';
+import { MCP_DECRYPT_MAX_CIPHERTEXT_BYTES, PBKDF2_ITERATIONS, mcpUploadAllowed, serverDecryptAllowed } from './constants.js';
 import { SKILL_MD } from './skill.js';
 
 const KDF =
   'The KDF is PBKDF2-HMAC-SHA256, ' + PBKDF2_ITERATIONS +
-  ' iterations, passphrase = trimmed password concatenated with the trimmed fragment (UTF-8, no separator; the fragment is a hex string used as text, not hex-decoded), then AES-256-GCM. Plain `openssl enc` cannot decrypt these blobs.';
+  ' iterations, passphrase = trimmed password concatenated with the trimmed fragment (UTF-8, no separator; the fragment is a hex string used as text, not hex-decoded), then AES-256-GCM. `openssl enc` refuses AES-GCM; on a machine with only bash and OpenSSL 3, use relaysecret.sh from the skill (Recipe C), which encrypts and decrypts with the tag checked.';
 
 export function serverInstructions(env) {
   const cap = MCP_DECRYPT_MAX_CIPHERTEXT_BYTES;
@@ -19,12 +19,21 @@ export function serverInstructions(env) {
     'Use download-encrypted-blob. It does not take the fragment or the password. Decrypt on the machine you are running on. Read the MCP resource relaysecret://skill (resources/read) and follow its tested recipes. ' + KDF,
     '',
   ];
-  const tail = [
+  const upload = mcpUploadAllowed(env)
+    ? [
+        '',
+        'To send a file: make a 32-hex temp key locally, encrypt locally to RSv1 (skill: "Sending a file"), call create-upload-url with only the filename and options, PUT the encrypted blob to the returned URL with the returned headers, then put your temp key in place of {tempKey} in shareUrlTemplate. Never send the temp key, the password, or the plaintext to this server.',
+      ]
+    : [
+        '',
+        'Uploads through MCP are turned off on this deployment. create-upload-url is not offered.',
+      ];
+  const tail = upload.concat([
     '',
     'Objects marked delete-on-download are removed only after a successful decrypt, matching the browser. The encrypted tool does not delete; after local decryption succeeds, DELETE the URL it returns and send the headers it returns (production requires the site Origin). Do not delete if decryption fails.',
     '',
     'Never log the fragment, the password, or the plaintext. Do not put the fragment in download-encrypted-blob arguments.',
-  ];
+  ]);
   if (!serverDecryptAllowed(env)) {
     return common.concat([
       'Server-side decryption is not available on this deployment. download-decrypted-blob is not offered. Do not send the fragment or the password to this server. If you have no local decryptor, tell the user; do not try the server.',

@@ -26,6 +26,7 @@ export const MCP_MAX_TEMPKEY_CHARS = 256;
 export const MCP_RATE_WINDOW_MS = 60_000;
 export const MCP_DECRYPT_RATE_PER_MIN = 8;
 export const MCP_ENCRYPTED_RATE_PER_MIN = 60;
+export const MCP_UPLOAD_RATE_PER_MIN = 20;
 export const MCP_GENERAL_RATE_PER_MIN = 120;
 
 /** Per-isolate cap on concurrent PBKDF2 operations. Not a global limit. */
@@ -73,6 +74,14 @@ export function serverDecryptAllowed(env) {
   if (raw == null || String(raw).trim() === '') return false;
   const s = String(raw).trim().toLowerCase();
   return s === 'on' || s === 'yes' || s === 'true' || s === '1';
+}
+
+/** create-upload-url is on unless MCP_ALLOW_UPLOAD is off, no, false, or 0. */
+export function mcpUploadAllowed(env) {
+  const raw = env && env.MCP_ALLOW_UPLOAD;
+  if (raw == null || String(raw).trim() === '') return true;
+  const s = String(raw).trim().toLowerCase();
+  return !(s === 'off' || s === 'no' || s === 'false' || s === '0');
 }
 
 export function intEnv(env, name, fallback, min, max) {

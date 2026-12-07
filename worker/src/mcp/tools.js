@@ -1,4 +1,7 @@
-// tools.js — the two anonymous MCP tools.
+// tools.js — the anonymous MCP tools.
+//
+// create-upload-url returns the same presigned PUT as /presign/put, behind
+// the same HMAC gate. The agent encrypts locally; the key never reaches us.
 //
 // download-encrypted-blob never derives a key and never deletes. It returns
 // a short-lived presigned GET plus the header fields a local decrypt needs.
@@ -10,7 +13,7 @@
 // in memory, only under the cap, and only long enough to build the response.
 // Do not log any of those. Do not add them to error messages.
 
-import { KEY_REGEX } from '../util/keys.js';
+import { KEY_REGEX, sanitizeFilename } from '../util/keys.js';
 import { resolveRegion } from '../util/regions.js';
 import { presignR2 } from '../util/sigv4.js';
 import {
@@ -18,14 +21,18 @@ import {
   MCP_DECRYPT_INFLIGHT,
   MCP_DECRYPT_RATE_PER_MIN,
   MCP_ENCRYPTED_RATE_PER_MIN,
+  MCP_UPLOAD_RATE_PER_MIN,
   MCP_MAX_PASSWORD_CHARS,
   MCP_MAX_TEMPKEY_CHARS,
   PBKDF2_ITERATIONS,
   PRESIGN_GET_EXPIRES_IN,
   decryptCap,
   intEnv,
+  mcpUploadAllowed,
   serverDecryptAllowed,
 } from './constants.js';
+import { checkHmacGate } from '../util/hmacGate.js';
+import { ALLOWED_EXPIRE, mintSendPut } from '../routes/presignPut.js';
 import { b64urlDecode, bytesToBase64, mimeForFilename } from './bytes.js';
 import { parseShareInput } from './shareUrl.js';
 import { decryptBlob, describeHeader } from './crypto.js';
@@ -39,7 +46,7 @@ const KDF_NOTE =
 
 export function toolDefinitions(env) {
   const cap = MCP_DECRYPT_MAX_CIPHERTEXT_BYTES;
-  const tools = [
+  const [encrypted, decrypted] = [
     {
       name: 'download-encrypted-blob',
       title: 'Download encrypted blob',
@@ -53,7 +60,7 @@ export function toolDefinitions(env) {
         cap + ' bytes. Above that, ciphertextBase64 is omitted and you must HTTP GET presignedGetUrl. ' +
         'Decrypt locally (see MCP resource relaysecret://skill). ' +
         'KDF: PBKDF2-HMAC-SHA256, ' + PBKDF2_ITERATIONS + ' iterations; passphrase = password + tempKey (UTF-8, no separator); AES-256-GCM. ' +
-        'Plain openssl enc cannot decrypt AES-GCM. ' +
+        'openssl enc alone cannot do AES-GCM; with no Node or Python use the bash + OpenSSL 3 script relaysecret.sh from the skill. ' +
         'This tool does not delete the object. If deleteOnDownload is true, after local decryption succeeds send DELETE to afterSuccessfulLocalDecrypt.url and include afterSuccessfulLocalDecrypt.headers (the site Origin). Without that header, production rejects the delete. ' +
         'Anyone who already has the unguessable object key can already download ciphertext via /presign/get.',
       inputSchema: {
@@ -140,8 +147,58 @@ export function toolDefinitions(env) {
       },
     },
   ];
-  if (!serverDecryptAllowed(env)) return [tools[0]];
-  return tools;
+  const upload = {
+    name: 'create-upload-url',
+    title: 'Create upload URL (send a file you encrypted locally)',
+    description:
+      'Send a file through RelaySecret. Encrypt it on your own machine FIRST (RSv1: PBKDF2-HMAC-SHA256 ' + PBKDF2_ITERATIONS +
+      ' iterations over trim(password)+trim(tempKey), AES-256-GCM, layout "RSv1\\0\\0\\0\\0" || salt(16) || iv(12) || ciphertext || tag(16)). ' +
+      'Recipes, including relaysecret.sh for machines with only bash and OpenSSL 3, are in MCP resource relaysecret://skill. ' +
+      'Generate the temp key locally (32 hex characters, e.g. `openssl rand -hex 16`). Do NOT send the temp key, the password, or the plaintext to this tool. Only the arguments below are accepted. ' +
+      'This tool returns a 15-minute presigned PUT URL, the exact headers that PUT must carry, and shareUrlTemplate. ' +
+      'Upload the encrypted blob with HTTP PUT to upload.url and every header in upload.headers, then replace {tempKey} in shareUrlTemplate with your temp key and give that URL to the recipient. ' +
+      'The recipient also needs the password, if you set one; send it on a different channel. ' +
+      'If the deployment gates uploads, pass uploadExp (the value of window.CONFIG.uploadExp in the site\'s /assets/config.js).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        filename: {
+          type: 'string',
+          description: 'Name the recipient sees. Characters outside A-Z a-z 0-9 . _ - become _.',
+        },
+        expireDays: {
+          type: 'integer',
+          description: 'Days before the object is deleted. Default 1.',
+          enum: [1, 2, 3, 4, 5, 10],
+        },
+        deleteOnDownload: {
+          type: 'boolean',
+          description: 'Delete after the first successful decrypt. Default false.',
+        },
+        region: {
+          type: 'string',
+          description: 'us, eu, or apac. Default us.',
+          enum: ['us', 'eu', 'apac'],
+        },
+        uploadExp: {
+          type: 'string',
+          description: 'Upload token "<unix_ts>.<hex>" when the deployment uses an HMAC gate. Not a secret: it is published in the site\'s /assets/config.js.',
+        },
+      },
+      required: ['filename'],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+  };
+  const listed = [encrypted];
+  if (mcpUploadAllowed(env)) listed.push(upload);
+  if (serverDecryptAllowed(env)) listed.push(decrypted);
+  return listed;
 }
 
 export class ToolFailure extends Error {
@@ -263,6 +320,22 @@ export async function callTool(name, args, env, request, ip) {
     }
     return toolText(await encryptedBlob(args, env, request));
   }
+  if (name === 'create-upload-url') {
+    if (!mcpUploadAllowed(env)) {
+      throw new ToolFailure('uploads through MCP are turned off on this deployment', 'UPLOAD_DISABLED');
+    }
+    const limit = intEnv(env, 'MCP_UPLOAD_RATE_PER_MIN', MCP_UPLOAD_RATE_PER_MIN, 1, 1000);
+    const gate = takeToken('up:' + ip, limit);
+    if (!gate.ok) {
+      const err = new ToolFailure('rate limited — retry shortly', 'RATE_LIMITED', {
+        retryAfterSec: gate.retryAfterSec,
+      });
+      err.httpStatus = 429;
+      err.retryAfterSec = gate.retryAfterSec;
+      throw err;
+    }
+    return toolText(await createUploadUrl(args, env));
+  }
   if (name === 'download-decrypted-blob') {
     if (!serverDecryptAllowed(env)) {
       throw new ToolFailure(
@@ -374,6 +447,71 @@ async function encryptedBlob(args, env, request) {
     body.note = 'Object is above capBytes, so the ciphertext is not inlined. HTTP GET presignedGetUrl (no extra headers) and decrypt locally. The header fields above were read from the first bytes.';
   }
   return body;
+}
+
+// Allow-list, so a temp key or plaintext under any argument name is refused.
+// The error names no values.
+const UPLOAD_ARGS = new Set(['filename', 'expireDays', 'deleteOnDownload', 'region', 'uploadExp']);
+
+async function createUploadUrl(args, env) {
+  const src = args && typeof args === 'object' ? args : {};
+  if (Object.keys(src).some((k) => !UPLOAD_ARGS.has(k))) {
+    throw new ToolFailure(
+      'create-upload-url accepts only filename, expireDays, deleteOnDownload, region, and uploadExp. Never send the temp key, the password, or file contents. Encrypt locally and PUT only the encrypted blob.',
+      'KEY_NOT_ACCEPTED'
+    );
+  }
+
+  const origin = browserOrigin(env);
+  if (!(await checkHmacGate(env, typeof src.uploadExp === 'string' ? src.uploadExp.trim() : ''))) {
+    throw new ToolFailure(
+      'this deployment requires an upload token. Pass uploadExp: the value of window.CONFIG.uploadExp in ' +
+        (origin ? origin : 'the site') + '/assets/config.js.',
+      'HMAC_GATE'
+    );
+  }
+
+  const cleanName = sanitizeFilename(typeof src.filename === 'string' ? src.filename.trim() : '');
+  if (!cleanName) throw new ToolFailure('filename required', 'BAD_INPUT');
+
+  const expire = src.expireDays == null ? 1 : src.expireDays;
+  if (!ALLOWED_EXPIRE.has(expire)) {
+    throw new ToolFailure('expireDays must be one of 1, 2, 3, 4, 5, 10', 'BAD_INPUT');
+  }
+  if (src.deleteOnDownload != null && typeof src.deleteOnDownload !== 'boolean') {
+    throw new ToolFailure('deleteOnDownload must be true or false', 'BAD_INPUT');
+  }
+  const deleteOnDownload = src.deleteOnDownload === true;
+
+  const regionName = typeof src.region === 'string' && src.region ? src.region.trim().toLowerCase() : 'us';
+  if (!['us', 'eu', 'apac'].includes(regionName)) {
+    throw new ToolFailure('region must be us, eu, or apac', 'BAD_INPUT');
+  }
+  const region = resolveRegion(regionName, env);
+  if (!canPresign(env) || !region.bucketName) {
+    throw new ToolFailure('uploads are unavailable: R2 credentials are not configured', 'PRESIGN_UNAVAILABLE');
+  }
+
+  const minted = await mintSendPut(env, { region, expire, cleanName, deleteOnDownload });
+  const query = '?obj=' + encodeURIComponent(minted.key) + '&region=' + encodeURIComponent(region.region);
+  return {
+    key: minted.key,
+    region: region.region,
+    filename: cleanName,
+    expireDays: expire,
+    deleteOnDownload,
+    upload: {
+      method: 'PUT',
+      url: minted.url,
+      headers: minted.signedHeaders,
+      expiresIn: 900,
+    },
+    shareUrlTemplate: origin ? origin + '/' + query + '#{tempKey}' : null,
+    shareUrlQuery: query + '#{tempKey}',
+    note:
+      'PUT the encrypted RSv1 blob to upload.url with exactly upload.headers, then replace {tempKey} with your temp key locally.' +
+      (origin ? '' : ' No public site origin is configured (devmode): prefix shareUrlQuery with the site URL.'),
+  };
 }
 
 async function decryptedBlob(args, env, request) {

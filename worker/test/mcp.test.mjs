@@ -3,14 +3,18 @@
 // Blobs are produced by frontend/assets/crypto.js (the same functions the
 // browser uses) and decrypted three ways: the Worker fallback, the Node
 // recipe in docs/mcp/decrypt.mjs, and the Python recipe in docs/mcp/decrypt.py.
-// RSv1 is also checked against `openssl kdf` plus the Node AES-GCM path.
+// RSv1 is also checked against the bash + OpenSSL 3 script (docs/mcp/relaysecret.sh),
+// in both directions, and the Node encrypt recipe (docs/mcp/encrypt.mjs). The
+// upload tool is checked by encrypting locally, storing the blob under the key
+// it minted, and decrypting with the browser's own decryptBlob.
 //
 // Run: node --test worker/test/mcp.test.mjs
 
-import { describe, it, before } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,13 +22,15 @@ import { fileURLToPath } from 'node:url';
 import worker from '../src/index.js';
 import { SKILL_MD } from '../src/mcp/skill.js';
 import { skillDocument } from '../src/mcp/instructions.js';
-import { MCP_DECRYPT_MAX_CIPHERTEXT_BYTES, PBKDF2_ITERATIONS, serverDecryptAllowed } from '../src/mcp/constants.js';
-import { b64urlEncode } from '../src/util/keys.js';
-import { encryptBlob, createChunkedEncryptContext } from '../../frontend/assets/crypto.js';
+import { MCP_DECRYPT_MAX_CIPHERTEXT_BYTES, PBKDF2_ITERATIONS, mcpUploadAllowed, serverDecryptAllowed } from '../src/mcp/constants.js';
+import { KEY_REGEX, b64urlEncode } from '../src/util/keys.js';
+import { encryptBlob, decryptBlob, createChunkedEncryptContext } from '../../frontend/assets/crypto.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const NODE_RECIPE = join(ROOT, 'docs/mcp/decrypt.mjs');
 const PY_RECIPE = join(ROOT, 'docs/mcp/decrypt.py');
+const SH_RECIPE = join(ROOT, 'docs/mcp/relaysecret.sh');
+const NODE_ENCRYPT = join(ROOT, 'docs/mcp/encrypt.mjs');
 const SKILL_PATH = join(ROOT, 'docs/mcp/SKILL.md');
 
 const TEMP = '00112233445566778899aabbccddeeff';
@@ -138,9 +144,11 @@ function runRecipe(cmd, args) {
   }
 }
 
+const WORK = mkdtempSync(join(tmpdir(), 'relaysecret-mcp-'));
+let fileCount = 0;
+
 function writeBlob(bytes) {
-  const dir = mkdtempSync(join(tmpdir(), 'relaysecret-mcp-'));
-  const file = join(dir, 'blob.bin');
+  const file = join(WORK, 'blob' + fileCount++ + '.bin');
   writeFileSync(file, Buffer.from(bytes));
   return file;
 }
@@ -167,6 +175,8 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
   const env = makeEnv(bucket); // decrypt off, the deploy default
   const on = makeEnv(bucket, { MCP_ALLOW_SERVER_DECRYPT: 'on' });
   const samples = {};
+
+  after(() => rmSync(WORK, { recursive: true, force: true }));
 
   before(async () => {
     const withPass = new TextEncoder().encode('hello from the browser');
@@ -217,7 +227,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
 
     const tools = await postMcp(env, 'tools/list', {}, { ip: 'init' });
     const names = tools.json.result.tools.map((t) => t.name);
-    assert.deepEqual(names, ['download-encrypted-blob']);
+    assert.deepEqual(names, ['download-encrypted-blob', 'create-upload-url']);
 
     const skill = await postMcp(env, 'resources/read', { uri: 'relaysecret://skill' }, { ip: 'init' });
     assert.equal(skill.json.result.contents[0].text, skillDocument(env));
@@ -227,7 +237,10 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.equal(PBKDF2_ITERATIONS, 600_000);
     assert.ok(SKILL_MD.includes(readFileSync(NODE_RECIPE, 'utf8').trim()));
     assert.ok(SKILL_MD.includes(readFileSync(PY_RECIPE, 'utf8').trim()));
-    assert.match(SKILL_MD, /iter:600000/);
+    assert.ok(SKILL_MD.includes(readFileSync(SH_RECIPE, 'utf8').trim()));
+    assert.ok(SKILL_MD.includes(readFileSync(NODE_ENCRYPT, 'utf8').trim()));
+    assert.match(init.json.result.instructions, /create-upload-url/);
+    assert.match(SKILL_MD, /PBKDF2_ITERATIONS=600000/);
     assert.match(SKILL_MD, /RELAYSECRET_ALLOW_SERVER_DECRYPT=yes/);
     assert.match(SKILL_MD, /not available on this deployment/);
     assert.equal(serverDecryptAllowed({}), false);
@@ -236,6 +249,10 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: 'off' }), false);
     assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: 'on' }), true);
     assert.equal(serverDecryptAllowed({ MCP_ALLOW_SERVER_DECRYPT: 'yes' }), true);
+    assert.equal(mcpUploadAllowed({}), true);
+    assert.equal(mcpUploadAllowed({ MCP_ALLOW_UPLOAD: 'on' }), true);
+    assert.equal(mcpUploadAllowed({ MCP_ALLOW_UPLOAD: 'off' }), false);
+    assert.equal(mcpUploadAllowed({ MCP_ALLOW_UPLOAD: 'no' }), false);
   });
 
   it('lists the decrypt tool only after an explicit opt-in', async () => {
@@ -249,8 +266,9 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
 
     const tools = await postMcp(on, 'tools/list', {}, { ip: 'init-on' });
     const names = tools.json.result.tools.map((t) => t.name);
-    assert.deepEqual(names, ['download-encrypted-blob', 'download-decrypted-blob']);
-    assert.equal(tools.json.result.tools[1].annotations.destructiveHint, true);
+    assert.deepEqual(names, ['download-encrypted-blob', 'create-upload-url', 'download-decrypted-blob']);
+    const decTool = tools.json.result.tools.find((t) => t.name === 'download-decrypted-blob');
+    assert.equal(decTool.annotations.destructiveHint, true);
 
     const skill = await postMcp(on, 'resources/read', { uri: 'relaysecret://skill' }, { ip: 'init-on' });
     assert.equal(skill.json.result.contents[0].text, skillDocument(on));
@@ -318,7 +336,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
 
     const ok = await postMcp(env, 'tools/list', {}, { protocol: '2026-07-28', ip: 'modern-ok' });
     assert.equal(ok.status, 200);
-    assert.equal(ok.json.result.tools.length, 1);
+    assert.equal(ok.json.result.tools.length, 2);
 
     const call = await postMcp(env, 'tools/call', {
       name: 'download-encrypted-blob',
@@ -375,7 +393,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.equal(bucket.store.has(KEY), true);
   });
 
-  it('round-trips RSv1 through the worker, node, python, and openssl kdf', async () => {
+  it('round-trips RSv1 through the worker, node, python, and bash + openssl', async () => {
     const share = 'https://www.relaysecret.com/?obj=' + KEY + '&region=eu#' + TEMP;
     // region in the URL is eu, but the object lives in the shared mock bucket,
     // and resolveRegion('eu') uses R2_EU which is that same bucket.
@@ -401,20 +419,9 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
       arguments: { key: KEY, region: 'us' },
     }, { ip: 'enc-openssl' });
     const meta = toolPayload(enc);
-    const passphrase = PASS + TEMP;
-    const hexpass = Buffer.from(passphrase, 'utf8').toString('hex');
-    const kdf = execFileSync('openssl', [
-      'kdf', '-keylen', '32',
-      '-kdfopt', 'digest:SHA256',
-      '-kdfopt', 'hexpass:' + hexpass,
-      '-kdfopt', 'hexsalt:' + meta.header.saltHex,
-      '-kdfopt', 'iter:600000',
-      'PBKDF2',
-    ], { encoding: 'utf8' });
-    const keyHex = kdf.replace(/:/g, '').replace(/\s/g, '').toLowerCase();
-    assert.equal(keyHex.length, 64);
-    const viaOpenssl = runRecipe(process.execPath, [NODE_RECIPE, '--key-hex', keyHex, file]);
-    assert.deepEqual(viaOpenssl, Buffer.from(samples.withPass.plain));
+    const fromTool = writeBlob(b64ToBuf(meta.ciphertextBase64));
+    const shOut = runRecipe('bash', [SH_RECIPE, 'decrypt', fromTool, '  ' + TEMP + '  ', '  ' + PASS + '  ']);
+    assert.deepEqual(shOut, Buffer.from(samples.withPass.plain));
   });
 
   it('round-trips an empty password and an RSv2 blob', async () => {
@@ -556,7 +563,7 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
   it('hides server decrypt when unset and when explicitly off', async () => {
     for (const [label, target] of [['unset', env], ['off', makeEnv(bucket, { MCP_ALLOW_SERVER_DECRYPT: 'off' })]]) {
       const listed = await postMcp(target, 'tools/list', {}, { ip: 'off-list-' + label });
-      assert.deepEqual(listed.json.result.tools.map((t) => t.name), ['download-encrypted-blob']);
+      assert.deepEqual(listed.json.result.tools.map((t) => t.name), ['download-encrypted-blob', 'create-upload-url']);
       const dec = await postMcp(target, 'tools/call', {
         name: 'download-decrypted-blob',
         arguments: { key: KEY, tempKey: TEMP, password: PASS },
@@ -584,5 +591,143 @@ describe('anonymous MCP', { concurrency: 1 }, () => {
     assert.equal(second.status, 429);
     assert.equal(second.json.error.data.code, 'RATE_LIMITED');
     assert.ok(Number(second.headers.get('Retry-After')) >= 1);
+  });
+  it('bash + openssl script encrypts for the browser and refuses bad input without output', async () => {
+    for (const size of [0, 1, 15, 16, 17, 33, 1000]) {
+      const plain = Buffer.alloc(size);
+      for (let i = 0; i < size; i++) plain[i] = (i * 31 + size) & 0xff;
+      const input = join(WORK, 'p' + size);
+      writeFileSync(input, plain);
+      for (const pw of ['', 'pá ss']) {
+        const blob = runRecipe('bash', [SH_RECIPE, 'encrypt', input, TEMP, pw]);
+        const back = await decryptBlob(new Uint8Array(blob), pw, TEMP);
+        assert.deepEqual(Buffer.from(back), plain, 'size ' + size);
+        const browserBlob = writeBlob(await encryptBlob(new Uint8Array(plain), pw, TEMP));
+        assert.deepEqual(runRecipe('bash', [SH_RECIPE, 'decrypt', browserBlob, TEMP, pw]), plain);
+      }
+    }
+    const good = writeBlob(samples.withPass.bytes);
+    const tampered = Buffer.from(samples.withPass.bytes);
+    tampered[40] ^= 1;
+    const bad = writeBlob(tampered);
+    for (const [file, pw] of [[good, 'wrong'], [bad, PASS], [writeBlob(samples.v2.bytes), PASS]]) {
+      let res;
+      try {
+        res = execFileSync('bash', [SH_RECIPE, 'decrypt', file, TEMP, pw], { stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (err) {
+        res = err;
+      }
+      assert.equal(res.status, 1);
+      assert.equal(res.stdout.length, 0);
+    }
+    const key = runRecipe('bash', [SH_RECIPE, 'newkey']).toString().trim();
+    assert.match(key, /^[0-9a-f]{32}$/);
+  });
+
+  it('creates an upload URL without key material, and the browser opens what an agent uploads', async () => {
+    const prod = makeEnv(bucket, { FRONTEND_ORIGIN: 'https://www.relaysecret.com,https://relaysecret.com' });
+    const res = await postMcp(prod, 'tools/call', {
+      name: 'create-upload-url',
+      arguments: { filename: 'db creds.txt', expireDays: 3, deleteOnDownload: true, region: 'eu' },
+    }, { ip: 'up-1' });
+    assert.equal(res.json.result.isError, false, JSON.stringify(res.json));
+    const up = toolPayload(res);
+    assert.match(up.key, KEY_REGEX);
+    assert.match(up.key, /^3day\//);
+    assert.equal(up.region, 'eu');
+    assert.equal(up.filename, 'db_creds.txt');
+    assert.equal(up.upload.method, 'PUT');
+    assert.match(up.upload.url, /^https:\/\/acct\.r2\.cloudflarestorage\.com\/relaysecret-eu\//);
+    assert.deepEqual(up.upload.headers, {
+      'content-type': 'application/octet-stream',
+      'x-amz-meta-filename': b64urlEncode('db_creds.txt'),
+      'x-amz-meta-deleteondownload': 'true',
+    });
+    assert.equal(up.shareUrlTemplate,
+      'https://www.relaysecret.com/?obj=' + encodeURIComponent(up.key) + '&region=eu#{tempKey}');
+
+    // The agent encrypts locally (bash script and Node script) and PUTs the
+    // blob. Simulate R2 storing it with the signed metadata headers.
+    const secret = Buffer.from('user=admin\npass=hunter2\n');
+    const input = join(WORK, 'secret.txt');
+    writeFileSync(input, secret);
+    for (const recipe of [['bash', SH_RECIPE, 'encrypt'], [process.execPath, NODE_ENCRYPT]]) {
+      const blob = runRecipe(recipe[0], [...recipe.slice(1), input, TEMP, PASS]);
+      bucket.put(up.key, blob, {
+        filename: up.upload.headers['x-amz-meta-filename'],
+        deleteondownload: up.upload.headers['x-amz-meta-deleteondownload'],
+      });
+      const share = up.shareUrlTemplate.replace('{tempKey}', TEMP);
+      const hash = share.indexOf('#');
+      const dl = await postMcp(prod, 'tools/call', {
+        name: 'download-encrypted-blob',
+        arguments: { url: share.slice(0, hash) },
+      }, { ip: 'up-dl' });
+      const body = toolPayload(dl);
+      assert.equal(body.filename, 'db_creds.txt');
+      assert.equal(body.deleteOnDownload, true);
+      const plain = await decryptBlob(new Uint8Array(b64ToBuf(body.ciphertextBase64)), PASS, share.slice(hash + 1));
+      assert.deepEqual(Buffer.from(plain), secret);
+    }
+    bucket.delete(up.key);
+
+    // devmode has no public origin: only the query part is returned.
+    const dev = toolPayload(await postMcp(env, 'tools/call', {
+      name: 'create-upload-url',
+      arguments: { filename: 'a.txt' },
+    }, { ip: 'up-2' }));
+    assert.equal(dev.shareUrlTemplate, null);
+    assert.match(dev.shareUrlQuery, /^\?obj=1day%2F[0-9a-f]{64}&region=us#\{tempKey\}$/);
+    assert.equal(dev.upload.headers['x-amz-meta-deleteondownload'], 'false');
+  });
+
+  it('refuses key material, bad options, a missing gate token, and a disabled switch', async () => {
+    for (const extra of [{ tempKey: TEMP }, { password: PASS }, { passphrase: PASS }, { url: 'https://x/#' + TEMP }, { content: 'hunter2' }]) {
+      const res = await postMcp(env, 'tools/call', {
+        name: 'create-upload-url',
+        arguments: { filename: 'a.txt', ...extra },
+      }, { ip: 'up-key' });
+      const body = toolPayload(res);
+      assert.equal(body.code, 'KEY_NOT_ACCEPTED');
+      const raw = JSON.stringify(res.json);
+      assert.equal(raw.includes(TEMP) || raw.includes(PASS) || raw.includes('hunter2'), false);
+    }
+    for (const args of [{}, { filename: 'a', expireDays: 7 }, { filename: 'a', expireDays: '3' }, { filename: 'a', expireDays: true }, { filename: 'a', region: 'mars' }, { filename: 'a', deleteOnDownload: 'yes' }]) {
+      const body = toolPayload(await postMcp(env, 'tools/call', { name: 'create-upload-url', arguments: args }, { ip: 'up-bad' }));
+      assert.equal(body.code, 'BAD_INPUT', JSON.stringify(args));
+    }
+
+    const gated = makeEnv(bucket, { HMAC_SECRET: 'gate-secret', FRONTEND_ORIGIN: 'https://www.relaysecret.com' });
+    const denied = toolPayload(await postMcp(gated, 'tools/call', {
+      name: 'create-upload-url', arguments: { filename: 'a.txt' },
+    }, { ip: 'up-gate' }));
+    assert.equal(denied.code, 'HMAC_GATE');
+    assert.match(denied.error, /https:\/\/www\.relaysecret\.com\/assets\/config\.js/);
+    const ts = String(Math.floor(Date.now() / 1000) + 3600);
+    const token = ts + '.' + createHmac('sha256', 'gate-secret').update(ts).digest('hex');
+    const allowed = await postMcp(gated, 'tools/call', {
+      name: 'create-upload-url', arguments: { filename: 'a.txt', uploadExp: token },
+    }, { ip: 'up-gate' });
+    assert.equal(allowed.json.result.isError, false, JSON.stringify(allowed.json));
+
+    const off = makeEnv(bucket, { MCP_ALLOW_UPLOAD: 'off' });
+    const listed = await postMcp(off, 'tools/list', {}, { ip: 'up-off' });
+    assert.deepEqual(listed.json.result.tools.map((t) => t.name), ['download-encrypted-blob']);
+    const init = await postMcp(off, 'initialize', {
+      protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 't', version: '0' },
+    }, { ip: 'up-off' });
+    assert.match(init.json.result.instructions, /Uploads through MCP are turned off/);
+    const call = toolPayload(await postMcp(off, 'tools/call', {
+      name: 'create-upload-url', arguments: { filename: 'a.txt' },
+    }, { ip: 'up-off' }));
+    assert.equal(call.code, 'UPLOAD_DISABLED');
+  });
+
+  it('rate limits upload URLs', async () => {
+    const limited = makeEnv(bucket, { MCP_UPLOAD_RATE_PER_MIN: '1' });
+    const first = await postMcp(limited, 'tools/call', { name: 'create-upload-url', arguments: { filename: 'a' } }, { ip: 'up-rate' });
+    assert.equal(first.json.result.isError, false);
+    const second = await postMcp(limited, 'tools/call', { name: 'create-upload-url', arguments: { filename: 'a' } }, { ip: 'up-rate' });
+    assert.equal(second.status, 429);
   });
 });

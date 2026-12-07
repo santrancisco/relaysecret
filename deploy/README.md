@@ -123,7 +123,12 @@ Every step is re-runnable. Fix the cause, then re-run `./deploy/deploy.sh --yes`
 
 Deploy serves `POST https://$API_HOST/mcp` with no extra resources. It is
 anonymous. `ENABLE_SERVER_DECRYPT` defaults to `no`. The Worker then advertises
-only `download-encrypted-blob`, and agents decrypt on their own machine.
+`download-encrypted-blob` and `create-upload-url`, and agents encrypt and
+decrypt on their own machine.
+
+`ENABLE_MCP_UPLOAD` defaults to `yes`. `create-upload-url` mints the same
+presigned PUT as `/presign/put`, behind the same HMAC gate, and never sees the
+key. Set it to `no` to offer downloads only.
 
 Set `ENABLE_SERVER_DECRYPT=yes` in `config.env` only if you accept the
 trade-off: `download-decrypted-blob` holds the URL fragment, the password, and

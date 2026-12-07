@@ -13,7 +13,8 @@ with WebCrypto. Those routes:
 `POST /mcp` is an anonymous MCP server for agents. `download-decrypted-blob`
 decrypts in memory (5 MiB cap, nothing persisted) only when
 `MCP_ALLOW_SERVER_DECRYPT` is `on`. The default is off, and the tool is
-not listed. See [../docs/MCP.md](../docs/MCP.md).
+not listed. `create-upload-url` hands an agent a presigned PUT for a blob it
+encrypted itself; `MCP_ALLOW_UPLOAD=off` hides it. See [../docs/MCP.md](../docs/MCP.md).
 
 Zero npm dependencies. Plain ES modules. `wrangler` is the only tool you need.
 

@@ -6,7 +6,29 @@ import { presignR2 } from '../util/sigv4.js';
 import { makeSendKey, sanitizeFilename, b64urlEncode } from '../util/keys.js';
 import { checkHmacGate } from '../util/hmacGate.js';
 
-const ALLOWED_EXPIRE = new Set([1, 2, 3, 4, 5, 10]);
+export const ALLOWED_EXPIRE = new Set([1, 2, 3, 4, 5, 10]);
+
+// New object key plus a 15-minute presigned PUT. Also used by the MCP
+// create-upload-url tool, so both paths sign the same headers.
+export async function mintSendPut(env, { region, expire, cleanName, deleteOnDownload }) {
+  const key = await makeSendKey(expire, env.SEED || '');
+  const { url, signedHeaders } = await presignR2({
+    method: 'PUT',
+    accountId: env.R2_ACCOUNT_ID,
+    accessKeyId: env.R2_ACCESS_KEY_ID,
+    secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+    bucket: region.bucketName,
+    key,
+    region: 'auto',
+    expiresIn: 900,
+    signedHeaders: {
+      'content-type': 'application/octet-stream',
+      'x-amz-meta-filename': b64urlEncode(cleanName),
+      'x-amz-meta-deleteondownload': deleteOnDownload ? 'true' : 'false',
+    },
+  });
+  return { url, key, signedHeaders };
+}
 
 export async function presignPut(url, request, env) {
   const q = url.searchParams;
@@ -33,25 +55,11 @@ export async function presignPut(url, request, env) {
 
   const deleteOnDownload = (q.get('deleteOnDownload') || 'false').toLowerCase() === 'true';
 
-  const key = await makeSendKey(expire, env.SEED || '');
-
-  const metaFilename = b64urlEncode(cleanName);
-  const metaDelete = deleteOnDownload ? 'true' : 'false';
-
-  const { url: presigned, signedHeaders } = await presignR2({
-    method: 'PUT',
-    accountId: env.R2_ACCOUNT_ID,
-    accessKeyId: env.R2_ACCESS_KEY_ID,
-    secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-    bucket: region.bucketName,
-    key,
-    region: 'auto',
-    expiresIn: 900,
-    signedHeaders: {
-      'content-type': 'application/octet-stream',
-      'x-amz-meta-filename': metaFilename,
-      'x-amz-meta-deleteondownload': metaDelete,
-    },
+  const { url: presigned, key, signedHeaders } = await mintSendPut(env, {
+    region,
+    expire,
+    cleanName,
+    deleteOnDownload,
   });
 
   return jsonResponse(

@@ -111,6 +111,7 @@ Send `Accept: application/json, text/event-stream`. The server answers with JSON
 Tools:
 
 - `download-encrypted-blob` — `{ url? , key? , region? }`. Returns JSON text: format, salt, IV or base IV, filename, mime, size, `deleteOnDownload`, a 15-minute `presignedGetUrl`, and `ciphertextBase64` of the full blob when the object is at or under the 5 MiB cap. The URL fragment, `tempKey`, and `password` are not accepted. If `deleteOnDownload` is true the result includes `afterSuccessfulLocalDecrypt.url` (`DELETE /obj?...`) and `headers` (the site `Origin` production requires on that route) for the agent to call **after** local decryption succeeds.
+- `create-upload-url` — `{ filename, expireDays?, deleteOnDownload?, region?, uploadExp? }`. Listed unless `MCP_ALLOW_UPLOAD` is `off`/`no`/`false`/`0`. Same HMAC gate as `/presign/put`: when `HMAC_SECRET` is set, pass `uploadExp` (published in the site's `/assets/config.js`) or get tool error `HMAC_GATE`. Any other argument (so any attempt to send `tempKey`, `password`, or file contents) is rejected with `KEY_NOT_ACCEPTED`, and no value is echoed. Returns `{ key, region, filename, expireDays, deleteOnDownload, upload: { method: 'PUT', url, headers, expiresIn }, shareUrlTemplate, shareUrlQuery, note }`. `shareUrlTemplate` is `https://{site}/?obj={key}&region={region}#{tempKey}`, or null in devmode. The agent PUTs its locally encrypted RSv1 blob with exactly `upload.headers`, then fills in `{tempKey}` itself. 20 calls per minute per IP per isolate (`MCP_UPLOAD_RATE_PER_MIN`).
 - `download-decrypted-blob` — listed only when `MCP_ALLOW_SERVER_DECRYPT` is `on`/`yes`/`true`/`1`. Otherwise it is omitted from `tools/list`, and a call returns tool error `DECRYPT_DISABLED` without reading the object. When enabled: `{ url, key?, region?, password?, tempKey? }`. The fragment (or `tempKey`) is required. Returns `{ filename, mime, size, plaintextBase64, deleteOnDownload, deleted }`. Refuses ciphertext larger than 5242880 bytes with tool error `TOO_LARGE` (the object is left in place). Wrong key returns `DECRYPT_FAILED` and does not delete. `deleteOnDownload` objects are deleted only after decryption succeeds.
 
 Resource `relaysecret://skill` is the agent skill ([mcp/SKILL.md](mcp/SKILL.md)) with a one-line banner that says whether this deployment opted in. `initialize.instructions` says the same thing. When decrypt is off, both tell the agent to use the local path.
@@ -120,6 +121,7 @@ Operator switches (Worker env):
 | Variable | Effect |
 | --- | --- |
 | `MCP_ALLOW_SERVER_DECRYPT` | Unset or anything other than `on`/`yes`/`true`/`1` hides `download-decrypted-blob`. `deploy.sh` sets `on` or `off` from `ENABLE_SERVER_DECRYPT` (default `no`). |
+| `MCP_ALLOW_UPLOAD` | `off`/`no`/`false`/`0` hides `create-upload-url`. Unset means on. `deploy.sh` sets it from `ENABLE_MCP_UPLOAD` (default `yes`). |
 | `MCP_DECRYPT_MAX_BYTES` | Lowers the 5 MiB ceiling. Values above 5242880 are clamped. |
 | `MCP_ALLOWED_ORIGINS` | Extra browser `Origin` values allowed to call `/mcp`, or `*` . Requests with no `Origin` are always allowed. Ignored when `FRONTEND_ORIGIN=devmode`. |
 

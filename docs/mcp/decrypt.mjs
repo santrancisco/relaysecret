@@ -9,22 +9,13 @@
 //
 // Usage:
 //   node decrypt.mjs <blob> <tempKey> [password]
-//   node decrypt.mjs --key-hex <64-hex-chars> <blob>
 //
-// The second form skips PBKDF2. Use it after `openssl kdf` (see the skill).
 // Plaintext is written to stdout. Errors go to stderr and do not include the key.
 
 import { readFileSync } from 'node:fs';
 import { pbkdf2Sync, createDecipheriv } from 'node:crypto';
 
 const PBKDF2_ITERATIONS = 600_000;
-
-function usage() {
-  process.stderr.write(
-    'usage: node decrypt.mjs <blob> <tempKey> [password]\n' +
-    '       node decrypt.mjs --key-hex <64-hex-chars> <blob>\n'
-  );
-}
 
 function die(message) {
   process.stderr.write(message + '\n');
@@ -54,23 +45,23 @@ function chunkIv(baseIV, index) {
   return iv;
 }
 
-function decryptV1(blob, password, tempKey, key) {
+function decryptV1(blob, password, tempKey) {
   if (blob.length < 36 + 16) die('blob too small to be RSv1');
   if (blob.subarray(4, 8).some((b) => b !== 0)) die('bad RSv1 magic');
   const salt = blob.subarray(8, 24);
   const iv = blob.subarray(24, 36);
   const ct = blob.subarray(36);
-  return gcmDecrypt(key || deriveKey(password, tempKey, salt), iv, ct);
+  return gcmDecrypt(deriveKey(password, tempKey, salt), iv, ct);
 }
 
-function decryptV2(blob, password, tempKey, key) {
+function decryptV2(blob, password, tempKey) {
   if (blob.length < 48) die('blob too small to be RSv2');
   if (blob.subarray(4, 8).some((b) => b !== 0)) die('bad RSv2 magic');
   const total = Number(blob.readBigUInt64LE(12));
   if (!Number.isFinite(total) || total < 0 || total > blob.length) die('RSv2 total size is not credible');
   const salt = blob.subarray(20, 36);
   const baseIV = blob.subarray(36, 48);
-  const aesKey = key || deriveKey(password, tempKey, salt);
+  const aesKey = deriveKey(password, tempKey, salt);
   const parts = [];
   let pos = 48;
   let index = 0;
@@ -89,26 +80,13 @@ function decryptV2(blob, password, tempKey, key) {
   return Buffer.concat(parts);
 }
 
-const argv = process.argv.slice(2);
-let rawKey = null;
-if (argv[0] === '--key-hex') {
-  rawKey = argv[1] || '';
-  argv.splice(0, 2);
-}
+const [blobPath, rawTempKey, rawPassword] = process.argv.slice(2);
+const tempKey = (rawTempKey || '').trim();
+const password = (rawPassword || '').trim();
 
-const blobPath = argv[0];
-const tempKey = (argv[1] || '').trim();
-const password = (argv[2] || '').trim();
-
-if (!blobPath || (rawKey == null && !tempKey)) {
-  usage();
+if (!blobPath || !tempKey) {
+  process.stderr.write('usage: node decrypt.mjs <blob> <tempKey> [password]\n');
   process.exit(2);
-}
-
-let key = null;
-if (rawKey != null) {
-  if (!/^[0-9a-fA-F]{64}$/.test(rawKey.trim())) die('--key-hex must be 64 hex characters (32 bytes)');
-  key = Buffer.from(rawKey.trim(), 'hex');
 }
 
 let blob;
@@ -121,8 +99,8 @@ try {
 const magic = blob.subarray(0, 4).toString('ascii');
 let plain;
 try {
-  if (magic === 'RSv1') plain = decryptV1(blob, password, tempKey, key);
-  else if (magic === 'RSv2') plain = decryptV2(blob, password, tempKey, key);
+  if (magic === 'RSv1') plain = decryptV1(blob, password, tempKey);
+  else if (magic === 'RSv2') plain = decryptV2(blob, password, tempKey);
   else die('unknown blob format (expected RSv1 or RSv2)');
 } catch (err) {
   die(err && err.message ? err.message : 'decryption failed');

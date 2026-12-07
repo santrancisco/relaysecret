@@ -161,6 +161,7 @@ set -a; source "$CONFIG_FILE"; set +a
 : "${VT_API_KEY:=none}"
 : "${HMAC_SECRET:=none}"
 : "${ENABLE_SERVER_DECRYPT:=no}"
+: "${ENABLE_MCP_UPLOAD:=yes}"
 : "${PAGES_PROJECT:=relaysecret}"
 : "${WORKER_NAME:=relaysecret}"
 : "${R2_BUCKET_US:=relaysecret-us}"
@@ -198,6 +199,16 @@ case "${_enable_raw}" in
   *) die "ENABLE_SERVER_DECRYPT must be yes or no (got '${ENABLE_SERVER_DECRYPT}')" ;;
 esac
 info "ENABLE_SERVER_DECRYPT=${ENABLE_SERVER_DECRYPT} -> MCP_ALLOW_SERVER_DECRYPT=${MCP_ALLOW_SERVER_DECRYPT}"
+
+# MCP uploads (create-upload-url) are on by default. The tool only mints the
+# same presigned PUT as /presign/put, behind the same HMAC gate.
+_upload_raw="$(printf '%s' "${ENABLE_MCP_UPLOAD}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+case "${_upload_raw}" in
+  yes|true|on|1) MCP_ALLOW_UPLOAD=on ;;
+  no|false|off|0) MCP_ALLOW_UPLOAD=off ;;
+  *) die "ENABLE_MCP_UPLOAD must be yes or no (got '${ENABLE_MCP_UPLOAD}')" ;;
+esac
+info "ENABLE_MCP_UPLOAD=${ENABLE_MCP_UPLOAD} -> MCP_ALLOW_UPLOAD=${MCP_ALLOW_UPLOAD}"
 
 # verify token
 info "verifying CLOUDFLARE_API_TOKEN..."
@@ -394,6 +405,7 @@ EOF
     info "server-side decrypt is off. Only download-encrypted-blob is advertised."
   fi
   worker_put_secret "$WORKER_DIR" MCP_ALLOW_SERVER_DECRYPT "$MCP_ALLOW_SERVER_DECRYPT"
+  worker_put_secret "$WORKER_DIR" MCP_ALLOW_UPLOAD         "$MCP_ALLOW_UPLOAD"
 
   banner "Worker: custom domain ${API_HOST}"
   worker_bind_domain "$API_HOST" "$WORKER_NAME" "$CLOUDFLARE_ZONE_ID"
